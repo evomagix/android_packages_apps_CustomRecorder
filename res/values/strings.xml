@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 CustomOS
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="app_name">Recorder</string>
+    <string name="tab_record">Record</string>
+    <string name="tab_library">Recordings</string>
+    <string name="ready_to_record">Ready to record</string>
+    <string name="recording">Recording…</string>
+    <string name="paused">Paused</string>
+    <string name="add_bookmark">Mark</string>
+    <string name="bookmarks">Bookmarks</string>
+    <string name="search_recordings">Search recordings…</string>
+    <string name="no_recordings">No recordings yet</string>
+    <string name="no_recordings_desc">Tap the microphone button to capture crystal-clear AAC or lossless WAV audio.</string>
+    <string name="permission_needed">Microphone permission required</string>
+    <string name="grant_permission">Grant permission</string>
+    <string name="rename">Rename</string>
+    <string name="share">Share</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="delete_confirm_title">Delete recording?</string>
+    <string name="delete_confirm_msg">This audio file will be permanently removed.</string>
+    <string name="notif_channel_name">Audio recording</string>
+    <string name="notif_recording_title">CustomOS Recorder</string>
+    <string name="notif_recording_text">Recording audio in progress…</string>
+    <string name="notif_paused_text">Recording paused</string>
+    <string name="stop">Stop</string>
+</resources>

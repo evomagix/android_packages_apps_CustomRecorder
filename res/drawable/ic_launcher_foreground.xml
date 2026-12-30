@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Microphone capsule -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28 A8,8 0 0,1 62,36 L62,54 A8,8 0 0,1 46,54 L46,36 A8,8 0 0,1 54,28 Z" />
+    <!-- Cyan sound waves -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#40C4FF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M38,52 A16,16 0 0,0 70,52" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#40C4FF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M54,68 L54,77 M44,77 L64,77" />
+    <!-- Side equalizer bars -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#80D8FF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M30,43 L30,57 M78,43 L78,57" />
+</vector>

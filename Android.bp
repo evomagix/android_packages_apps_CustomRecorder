@@ -1,0 +1,31 @@
+//
+// SPDX-FileCopyrightText: 2026 CustomOS
+// SPDX-License-Identifier: Apache-2.0
+//
+
+android_app {
+    name: "CustomRecorder",
+    overrides: ["Recorder"],
+    defaults: [
+        "SettingsLibDefaults",
+        "SpaPrivilegedLib-defaults",
+    ],
+    srcs: [
+        "src/**/*.kt",
+    ],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    platform_apis: true,
+    certificate: "platform",
+    system_ext_specific: true,
+    use_resource_processor: true,
+    optimize: {
+        enabled: false,
+    },
+    static_libs: [
+        "androidx.activity_activity-compose",
+        "androidx.appcompat_appcompat",
+        "androidx.core_core-ktx",
+        "com.google.android.material_material",
+    ],
+}

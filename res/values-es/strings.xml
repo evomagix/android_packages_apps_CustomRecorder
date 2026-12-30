@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 CustomOS
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="app_name">Grabadora</string>
+    <string name="tab_record">Grabar</string>
+    <string name="tab_library">Grabaciones</string>
+    <string name="ready_to_record">Listo para grabar</string>
+    <string name="recording">Grabando…</string>
+    <string name="paused">En pausa</string>
+    <string name="add_bookmark">Marcar</string>
+    <string name="bookmarks">Marcadores</string>
+    <string name="search_recordings">Buscar grabaciones…</string>
+    <string name="no_recordings">Sin grabaciones todavía</string>
+    <string name="no_recordings_desc">Pulsa el botón del micrófono para grabar audio en AAC o WAV sin pérdida.</string>
+    <string name="permission_needed">Se necesita permiso de micrófono</string>
+    <string name="grant_permission">Conceder permiso</string>
+    <string name="rename">Renombrar</string>
+    <string name="share">Compartir</string>
+    <string name="delete">Eliminar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="save">Guardar</string>
+    <string name="delete_confirm_title">¿Eliminar grabación?</string>
+    <string name="delete_confirm_msg">Este archivo de audio se eliminará de forma permanente.</string>
+    <string name="notif_channel_name">Grabación de audio</string>
+    <string name="notif_recording_title">Grabadora CustomOS</string>
+    <string name="notif_recording_text">Grabación de audio en curso…</string>
+    <string name="notif_paused_text">Grabación en pausa</string>
+    <string name="stop">Detener</string>
+</resources>

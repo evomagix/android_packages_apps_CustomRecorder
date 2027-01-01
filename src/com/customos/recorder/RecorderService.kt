@@ -10,20 +10,28 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Environment
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -41,6 +49,12 @@ enum class AudioOutputFormat(val ext: String, val label: String, val mimeType: S
     WAV("wav", "WAV · PCM", "audio/wav"),
 }
 
+enum class AudioQuality(val label: String, val bitRate: Int, val sampleRate: Int) {
+    VOICE("64 kbps", 64_000, 44_100),
+    STANDARD("128 kbps", 128_000, 48_000),
+    HIGH("256 kbps", 256_000, 48_000),
+}
+
 enum class RecorderStatus {
     IDLE, RECORDING, PAUSED
 }
@@ -48,11 +62,14 @@ enum class RecorderStatus {
 data class RecordingLiveState(
     val status: RecorderStatus = RecorderStatus.IDLE,
     val format: AudioOutputFormat = AudioOutputFormat.M4A,
+    val quality: AudioQuality = AudioQuality.STANDARD,
     val elapsedMs: Long = 0L,
     val amplitudes: List<Float> = emptyList(),
     val bookmarks: List<Long> = emptyList(),
     val error: String? = null,
+    val autoPaused: Boolean = false,
     val savedCounter: Int = 0,
+    val lastSavedPath: String? = null,
 )
 
 data class RecordingItem(
@@ -138,14 +155,14 @@ object RecordingRepository {
         return ok
     }
 
-    fun listRecordings(context: Context): List<RecordingItem> {
+    suspend fun listRecordings(context: Context): List<RecordingItem> = withContext(Dispatchers.IO) {
         val dir = recordingsDir(context)
         val meta = loadMetaMap(context)
         val files = dir.listFiles { f ->
             f.isFile && (f.name.endsWith(".m4a", true) || f.name.endsWith(".wav", true))
-        } ?: return emptyList()
+        } ?: return@withContext emptyList()
 
-        return files.sortedByDescending { it.lastModified() }.map { f ->
+        files.sortedByDescending { it.lastModified() }.map { f ->
             val fmt = if (f.name.endsWith(".wav", true)) AudioOutputFormat.WAV else AudioOutputFormat.M4A
             val duration = probeDurationMs(f, fmt)
             RecordingItem(
@@ -157,6 +174,35 @@ object RecordingRepository {
                 format = fmt,
                 bookmarks = meta[f.name] ?: emptyList(),
             )
+        }
+    }
+
+    suspend fun exportToMediaStore(context: Context, item: RecordingItem): Uri? = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, "${item.displayName}.${item.format.ext}")
+            put(MediaStore.Audio.Media.MIME_TYPE, item.format.mimeType)
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Recordings")
+            put(MediaStore.Audio.Media.DURATION, item.durationMs)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@withContext null
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                item.file.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+            } ?: throw IllegalStateException("Failed to open output stream")
+
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, doneValues, null, null)
+            uri
+        } catch (_: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
         }
     }
 
@@ -189,16 +235,23 @@ class RecorderService : Service() {
         const val ACTION_PAUSE = "com.customos.recorder.PAUSE"
         const val ACTION_RESUME = "com.customos.recorder.RESUME"
         const val ACTION_STOP = "com.customos.recorder.STOP"
+        const val ACTION_DISCARD = "com.customos.recorder.DISCARD"
         const val ACTION_BOOKMARK = "com.customos.recorder.BOOKMARK"
         const val EXTRA_FORMAT = "format"
+        const val EXTRA_QUALITY = "quality"
 
         private val _state = MutableStateFlow(RecordingLiveState())
         val state: StateFlow<RecordingLiveState> = _state.asStateFlow()
 
-        fun startRecording(context: Context, format: AudioOutputFormat) {
+        fun startRecording(
+            context: Context,
+            format: AudioOutputFormat,
+            quality: AudioQuality = AudioQuality.STANDARD,
+        ) {
             val intent = Intent(context, RecorderService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_FORMAT, format.name)
+                putExtra(EXTRA_QUALITY, quality.name)
             }
             context.startForegroundService(intent)
         }
@@ -219,14 +272,45 @@ class RecorderService : Service() {
 
     private var outputFile: File? = null
     private var activeFormat: AudioOutputFormat = AudioOutputFormat.M4A
+    private var activeQuality: AudioQuality = AudioQuality.STANDARD
     private var accumulatedMs: Long = 0L
     private var segmentStartElapsed: Long = 0L
     private var wavDataBytes: Long = 0L
+
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var modeListenerRegistered = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> {
+                if (running.get() && !paused.get()) {
+                    Log.i(TAG, "Audio focus lost ($focusChange), auto-pausing recording")
+                    pauseRecording(autoPaused = true)
+                }
+            }
+        }
+    }
+
+    private val modeChangedListener = AudioManager.OnModeChangedListener { mode ->
+        if (mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+        ) {
+            if (running.get() && !paused.get()) {
+                Log.i(TAG, "Phone/call audio mode ($mode), auto-pausing recording")
+                pauseRecording(autoPaused = true)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(AudioManager::class.java)
         ensureNotificationChannel()
     }
 
@@ -236,22 +320,59 @@ class RecorderService : Service() {
                 val fmtName = intent.getStringExtra(EXTRA_FORMAT)
                 val fmt = runCatching { AudioOutputFormat.valueOf(fmtName ?: "M4A") }
                     .getOrDefault(AudioOutputFormat.M4A)
-                beginRecording(fmt)
+                val qualName = intent.getStringExtra(EXTRA_QUALITY)
+                val qual = runCatching { AudioQuality.valueOf(qualName ?: "STANDARD") }
+                    .getOrDefault(AudioQuality.STANDARD)
+                beginRecording(fmt, qual)
             }
-            ACTION_PAUSE -> pauseRecording()
+            ACTION_PAUSE -> pauseRecording(autoPaused = false)
             ACTION_RESUME -> resumeRecording()
             ACTION_BOOKMARK -> addBookmark()
+            ACTION_DISCARD -> discardRecording()
             ACTION_STOP -> stopAndSave()
         }
         return START_NOT_STICKY
     }
 
-    private fun beginRecording(format: AudioOutputFormat) {
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        if (audioFocusRequest == null) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+        }
+        audioFocusRequest?.let { runCatching { am.requestAudioFocus(it) } }
+        if (!modeListenerRegistered) {
+            runCatching {
+                am.addOnModeChangedListener(mainExecutor, modeChangedListener)
+                modeListenerRegistered = true
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        audioFocusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+        audioFocusRequest = null
+        if (modeListenerRegistered) {
+            runCatching { am.removeOnModeChangedListener(modeChangedListener) }
+            modeListenerRegistered = false
+        }
+    }
+
+    private fun beginRecording(format: AudioOutputFormat, quality: AudioQuality) {
         if (running.get()) return
         activeFormat = format
+        activeQuality = quality
         accumulatedMs = 0L
         wavDataBytes = 0L
         paused.set(false)
+        segmentStartElapsed = SystemClock.elapsedRealtime()
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val file = File(RecordingRepository.recordingsDir(this), "Rec_$stamp.${format.ext}")
@@ -264,8 +385,9 @@ class RecorderService : Service() {
         )
 
         try {
+            requestAudioFocus()
             if (format == AudioOutputFormat.M4A) {
-                startM4aRecorder(file)
+                startM4aRecorder(file, quality)
             } else {
                 startWavRecorder(file)
             }
@@ -274,17 +396,25 @@ class RecorderService : Service() {
             _state.value = RecordingLiveState(
                 status = RecorderStatus.RECORDING,
                 format = format,
+                quality = quality,
                 elapsedMs = 0L,
                 amplitudes = emptyList(),
                 bookmarks = emptyList(),
                 error = null,
+                autoPaused = false,
                 savedCounter = _state.value.savedCounter,
+                lastSavedPath = _state.value.lastSavedPath,
             )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIF_ID, buildNotification(paused = false))
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to start recording", t)
             cleanupResources()
+            runCatching { file.delete() }
+            outputFile = null
             _state.value = _state.value.copy(
                 status = RecorderStatus.IDLE,
+                autoPaused = false,
                 error = t.message ?: "Recording failed",
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -292,13 +422,13 @@ class RecorderService : Service() {
         }
     }
 
-    private fun startM4aRecorder(file: File) {
+    private fun startM4aRecorder(file: File, quality: AudioQuality) {
         val mr = MediaRecorder(this)
         mr.setAudioSource(MediaRecorder.AudioSource.MIC)
         mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        mr.setAudioSamplingRate(48000)
-        mr.setAudioEncodingBitRate(128000)
+        mr.setAudioSamplingRate(quality.sampleRate)
+        mr.setAudioEncodingBitRate(quality.bitRate)
         mr.setOutputFile(file.absolutePath)
         mr.prepare()
         mr.start()
@@ -444,7 +574,7 @@ class RecorderService : Service() {
         )
     }
 
-    private fun pauseRecording() {
+    private fun pauseRecording(autoPaused: Boolean = false) {
         if (!running.get() || paused.get()) return
         accumulatedMs += (SystemClock.elapsedRealtime() - segmentStartElapsed)
         paused.set(true)
@@ -454,6 +584,7 @@ class RecorderService : Service() {
         _state.value = _state.value.copy(
             status = RecorderStatus.PAUSED,
             elapsedMs = accumulatedMs,
+            autoPaused = autoPaused,
         )
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIF_ID, buildNotification(paused = true))
@@ -461,12 +592,16 @@ class RecorderService : Service() {
 
     private fun resumeRecording() {
         if (!running.get() || !paused.get()) return
+        requestAudioFocus()
         segmentStartElapsed = SystemClock.elapsedRealtime()
         paused.set(false)
         if (activeFormat == AudioOutputFormat.M4A) {
             runCatching { mediaRecorder?.resume() }
         }
-        _state.value = _state.value.copy(status = RecorderStatus.RECORDING)
+        _state.value = _state.value.copy(
+            status = RecorderStatus.RECORDING,
+            autoPaused = false,
+        )
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIF_ID, buildNotification(paused = false))
     }
@@ -476,6 +611,35 @@ class RecorderService : Service() {
         val mark = currentElapsedMs()
         val prev = _state.value
         _state.value = prev.copy(bookmarks = prev.bookmarks + mark)
+    }
+
+    private fun discardRecording() {
+        if (!running.get()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        running.set(false)
+        paused.set(false)
+        val fileToDelete = outputFile
+        outputFile = null
+
+        cleanupResources()
+        runCatching { fileToDelete?.delete() }
+
+        _state.value = RecordingLiveState(
+            status = RecorderStatus.IDLE,
+            format = activeFormat,
+            quality = activeQuality,
+            elapsedMs = 0L,
+            amplitudes = emptyList(),
+            bookmarks = emptyList(),
+            autoPaused = false,
+            savedCounter = _state.value.savedCounter,
+            lastSavedPath = _state.value.lastSavedPath,
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun stopAndSave() {
@@ -488,25 +652,34 @@ class RecorderService : Service() {
         paused.set(false)
         val savedMarks = _state.value.bookmarks
         val savedFile = outputFile
+        outputFile = null
 
         cleanupResources()
-        if (savedFile != null && savedFile.exists() && savedFile.length() > 44) {
-            RecordingRepository.saveBookmarks(this, savedFile.name, savedMarks)
+        val validFile = savedFile?.takeIf { it.exists() && it.length() > 44 }
+        if (validFile != null) {
+            RecordingRepository.saveBookmarks(this, validFile.name, savedMarks)
+        } else {
+            runCatching { savedFile?.delete() }
         }
 
         _state.value = RecordingLiveState(
             status = RecorderStatus.IDLE,
             format = activeFormat,
+            quality = activeQuality,
             elapsedMs = 0L,
             amplitudes = emptyList(),
             bookmarks = emptyList(),
-            savedCounter = _state.value.savedCounter + 1,
+            autoPaused = false,
+            savedCounter = if (validFile != null) _state.value.savedCounter + 1 else _state.value.savedCounter,
+            lastSavedPath = validFile?.absolutePath ?: _state.value.lastSavedPath,
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun cleanupResources() {
+        abandonAudioFocus()
+
         val thread = workerThread
         workerThread = null
         runCatching { thread?.join(1500) }
@@ -551,14 +724,41 @@ class RecorderService : Service() {
             Intent(this, RecorderService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        val pauseResumeIntent = PendingIntent.getService(
+            this, 2,
+            Intent(this, RecorderService::class.java).apply {
+                action = if (paused) ACTION_RESUME else ACTION_PAUSE
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val bookmarkIntent = PendingIntent.getService(
+            this, 3,
+            Intent(this, RecorderService::class.java).apply { action = ACTION_BOOKMARK },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(getString(R.string.notif_recording_title))
             .setContentText(
                 getString(if (paused) R.string.notif_paused_text else R.string.notif_recording_text),
             )
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(if (paused) R.string.resume else R.string.pause),
+                    pauseResumeIntent,
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(R.string.add_bookmark),
+                    bookmarkIntent,
+                ).build(),
+            )
             .addAction(
                 Notification.Action.Builder(
                     null,
@@ -566,6 +766,17 @@ class RecorderService : Service() {
                     stopIntent,
                 ).build(),
             )
-            .build()
+
+        if (!paused) {
+            builder
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setWhen(System.currentTimeMillis() - currentElapsedMs())
+        } else {
+            builder
+                .setShowWhen(false)
+                .setUsesChronometer(false)
+        }
+        return builder.build()
     }
 }

@@ -6,10 +6,13 @@
 package com.customos.recorder
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,12 +41,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
@@ -68,6 +74,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,10 +87,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,20 +108,43 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 class CustomRecorderActivity : ComponentActivity() {
+
+    private var isRecordSoundRequest by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        isRecordSoundRequest = intent?.action == MediaStore.Audio.Media.RECORD_SOUND_ACTION
         setContent {
             CustomRecorderTheme {
-                CustomRecorderApp()
+                CustomRecorderApp(
+                    isRecordSoundRequest = isRecordSoundRequest,
+                    onRecordSoundComplete = { uri ->
+                        setResult(
+                            Activity.RESULT_OK,
+                            Intent().setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                        )
+                        finish()
+                    },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        isRecordSoundRequest = intent.action == MediaStore.Audio.Media.RECORD_SOUND_ACTION
     }
 }
 
@@ -139,12 +172,21 @@ private fun CustomRecorderTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CustomRecorderApp() {
+private fun CustomRecorderApp(
+    isRecordSoundRequest: Boolean,
+    onRecordSoundComplete: (Uri) -> Unit,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val liveState by RecorderService.state.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
-    var recordings by remember { mutableStateOf(RecordingRepository.listRecordings(context)) }
+    var selectedQuality by remember { mutableStateOf(AudioQuality.STANDARD) }
+    var recordings by remember { mutableStateOf<List<RecordingItem>>(emptyList()) }
+    var handledSavedCounter by remember(isRecordSoundRequest) {
+        mutableIntStateOf(liveState.savedCounter)
+    }
 
     var hasAudioPerm by remember {
         mutableStateOf(
@@ -161,11 +203,25 @@ private fun CustomRecorderApp() {
                 PackageManager.PERMISSION_GRANTED
     }
 
-    LaunchedEffect(liveState.savedCounter) {
+    LaunchedEffect(liveState.savedCounter, isRecordSoundRequest) {
+        if (isRecordSoundRequest && liveState.savedCounter > handledSavedCounter) {
+            handledSavedCounter = liveState.savedCounter
+            val savedFile = liveState.lastSavedPath?.let { File(it) }
+            if (savedFile != null && savedFile.exists()) {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "com.customos.recorder.fileprovider",
+                    savedFile,
+                )
+                onRecordSoundComplete(uri)
+                return@LaunchedEffect
+            }
+        }
         recordings = RecordingRepository.listRecordings(context)
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
@@ -180,32 +236,36 @@ private fun CustomRecorderApp() {
             )
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Rounded.Mic, contentDescription = null) },
-                    label = { Text(stringResource(R.string.tab_record)) },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = {
-                        recordings = RecordingRepository.listRecordings(context)
-                        selectedTab = 1
-                    },
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (recordings.isNotEmpty()) {
-                                    Badge { Text(recordings.size.toString()) }
-                                }
-                            },
-                        ) {
-                            Icon(Icons.Rounded.LibraryMusic, contentDescription = null)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.tab_library)) },
-                )
+            if (!isRecordSoundRequest) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Rounded.Mic, contentDescription = null) },
+                        label = { Text(stringResource(R.string.tab_record)) },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            selectedTab = 1
+                            scope.launch {
+                                recordings = RecordingRepository.listRecordings(context)
+                            }
+                        },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (recordings.isNotEmpty()) {
+                                        Badge { Text(recordings.size.toString()) }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.LibraryMusic, contentDescription = null)
+                            }
+                        },
+                        label = { Text(stringResource(R.string.tab_library)) },
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -214,12 +274,14 @@ private fun CustomRecorderApp() {
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (selectedTab == 0) {
+            if (selectedTab == 0 || isRecordSoundRequest) {
                 RecordScreen(
                     liveState = liveState,
                     selectedFormat = selectedFormat,
+                    selectedQuality = selectedQuality,
                     hasAudioPerm = hasAudioPerm,
                     onFormatChange = { selectedFormat = it },
+                    onQualityChange = { selectedQuality = it },
                     onRequestPermission = {
                         permLauncher.launch(
                             arrayOf(
@@ -228,16 +290,26 @@ private fun CustomRecorderApp() {
                             ),
                         )
                     },
-                    onStart = { RecorderService.startRecording(context, selectedFormat) },
+                    onStart = {
+                        RecorderService.startRecording(context, selectedFormat, selectedQuality)
+                    },
                     onPause = { RecorderService.sendAction(context, RecorderService.ACTION_PAUSE) },
                     onResume = { RecorderService.sendAction(context, RecorderService.ACTION_RESUME) },
                     onStop = { RecorderService.sendAction(context, RecorderService.ACTION_STOP) },
+                    onDiscard = { RecorderService.sendAction(context, RecorderService.ACTION_DISCARD) },
                     onBookmark = { RecorderService.sendAction(context, RecorderService.ACTION_BOOKMARK) },
                 )
             } else {
                 LibraryScreen(
                     recordings = recordings,
-                    onRefresh = { recordings = RecordingRepository.listRecordings(context) },
+                    onRefresh = {
+                        scope.launch {
+                            recordings = RecordingRepository.listRecordings(context)
+                        }
+                    },
+                    onShowMessage = { msg ->
+                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                    },
                 )
             }
         }
@@ -248,18 +320,24 @@ private fun CustomRecorderApp() {
 private fun RecordScreen(
     liveState: RecordingLiveState,
     selectedFormat: AudioOutputFormat,
+    selectedQuality: AudioQuality,
     hasAudioPerm: Boolean,
     onFormatChange: (AudioOutputFormat) -> Unit,
+    onQualityChange: (AudioQuality) -> Unit,
     onRequestPermission: () -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
+    onDiscard: () -> Unit,
     onBookmark: () -> Unit,
 ) {
     val isIdle = liveState.status == RecorderStatus.IDLE
     val isRecording = liveState.status == RecorderStatus.RECORDING
     val isPaused = liveState.status == RecorderStatus.PAUSED
+    val activeFormat = if (isIdle) selectedFormat else liveState.format
+    val activeQuality = if (isIdle) selectedQuality else liveState.quality
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -268,25 +346,45 @@ private fun RecordScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Format selector chips
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Format & quality selector chips
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            AudioOutputFormat.entries.forEach { fmt ->
-                FilterChip(
-                    selected = (if (isIdle) selectedFormat else liveState.format) == fmt,
-                    enabled = isIdle,
-                    onClick = { onFormatChange(fmt) },
-                    label = { Text(fmt.label, fontWeight = FontWeight.Medium) },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AudioOutputFormat.entries.forEach { fmt ->
+                    FilterChip(
+                        selected = activeFormat == fmt,
+                        enabled = isIdle,
+                        onClick = { onFormatChange(fmt) },
+                        label = { Text(fmt.label, fontWeight = FontWeight.Medium) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                    )
+                }
+            }
+            if (activeFormat == AudioOutputFormat.M4A) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AudioQuality.entries.forEach { quality ->
+                        FilterChip(
+                            selected = activeQuality == quality,
+                            enabled = isIdle,
+                            onClick = { onQualityChange(quality) },
+                            label = { Text(quality.label, style = MaterialTheme.typography.labelMedium) },
                         )
-                    },
-                )
+                    }
+                }
             }
         }
 
@@ -308,7 +406,9 @@ private fun RecordScreen(
                 text = when (liveState.status) {
                     RecorderStatus.IDLE -> stringResource(R.string.ready_to_record)
                     RecorderStatus.RECORDING -> stringResource(R.string.recording)
-                    RecorderStatus.PAUSED -> stringResource(R.string.paused)
+                    RecorderStatus.PAUSED -> stringResource(
+                        if (liveState.autoPaused) R.string.paused_auto else R.string.paused,
+                    )
                 },
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -376,56 +476,98 @@ private fun RecordScreen(
                 }
             }
         } else {
-            Row(
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(bottom = 12.dp),
             ) {
-                // Bookmark button (when active)
-                FilledTonalIconButton(
-                    onClick = onBookmark,
-                    enabled = !isIdle,
-                    modifier = Modifier.size(60.dp),
-                    shape = CircleShape,
-                ) {
-                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = stringResource(R.string.add_bookmark))
+                if (!isIdle) {
+                    TextButton(onClick = { showDiscardDialog = true }) {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.discard),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
-
-                // Main Record / Stop button
-                FilledIconButton(
-                    onClick = { if (isIdle) onStart() else onStop() },
-                    modifier = Modifier.size(84.dp),
-                    shape = if (isIdle) CircleShape else RoundedCornerShape(28.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (isIdle) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.error,
-                        contentColor = if (isIdle) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onError,
-                    ),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (isIdle) Icons.Rounded.Mic else Icons.Rounded.Stop,
-                        contentDescription = null,
-                        modifier = Modifier.size(38.dp),
-                    )
-                }
+                    // Bookmark button (when active)
+                    FilledTonalIconButton(
+                        onClick = onBookmark,
+                        enabled = !isIdle,
+                        modifier = Modifier.size(60.dp),
+                        shape = CircleShape,
+                    ) {
+                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = stringResource(R.string.add_bookmark))
+                    }
 
-                // Pause / Resume button
-                FilledTonalIconButton(
-                    onClick = { if (isPaused) onResume() else onPause() },
-                    enabled = !isIdle,
-                    modifier = Modifier.size(60.dp),
-                    shape = CircleShape,
-                ) {
-                    Icon(
-                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = null,
-                    )
+                    // Main Record / Stop button
+                    FilledIconButton(
+                        onClick = { if (isIdle) onStart() else onStop() },
+                        modifier = Modifier.size(84.dp),
+                        shape = if (isIdle) CircleShape else RoundedCornerShape(28.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (isIdle) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error,
+                            contentColor = if (isIdle) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = if (isIdle) Icons.Rounded.Mic else Icons.Rounded.Stop,
+                            contentDescription = null,
+                            modifier = Modifier.size(38.dp),
+                        )
+                    }
+
+                    // Pause / Resume button
+                    FilledTonalIconButton(
+                        onClick = { if (isPaused) onResume() else onPause() },
+                        enabled = !isIdle,
+                        modifier = Modifier.size(60.dp),
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = stringResource(
+                                if (isPaused) R.string.resume else R.string.pause,
+                            ),
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text(stringResource(R.string.discard_confirm_title)) },
+            text = { Text(stringResource(R.string.discard_confirm_msg)) },
+            confirmButton = {
+                Button(onClick = {
+                    showDiscardDialog = false
+                    onDiscard()
+                }) { Text(stringResource(R.string.discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 
@@ -463,18 +605,50 @@ private fun WaveformVisualizer(
 private fun LibraryScreen(
     recordings: List<RecordingItem>,
     onRefresh: () -> Unit,
+    onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var playingPath by remember { mutableStateOf<String?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var playPosMs by remember { mutableLongStateOf(0L) }
     var playDurMs by remember { mutableLongStateOf(1L) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
 
     var renameTarget by remember { mutableStateOf<RecordingItem?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<RecordingItem?>(null) }
+
+    fun applyPlaybackSpeed(mp: MediaPlayer?, speed: Float) {
+        if (mp == null) return
+        runCatching {
+            val wasPlaying = mp.isPlaying
+            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+            if (!wasPlaying && mp.isPlaying) {
+                mp.pause()
+            }
+        }
+    }
+
+    fun cyclePlaybackSpeed() {
+        playbackSpeed = when (playbackSpeed) {
+            1.0f -> 1.5f
+            1.5f -> 2.0f
+            else -> 1.0f
+        }
+        applyPlaybackSpeed(player, playbackSpeed)
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val mp = player ?: return
+        val target = (playPosMs + deltaMs).coerceIn(0L, playDurMs)
+        runCatching {
+            mp.seekTo(target.toInt())
+            playPosMs = target
+        }
+    }
 
     fun releasePlayer() {
         runCatching { player?.stop() }
@@ -492,6 +666,7 @@ private fun LibraryScreen(
                 playPosMs = seekToMs
                 if (!isPlaying) {
                     player?.start()
+                    applyPlaybackSpeed(player, playbackSpeed)
                     isPlaying = true
                 }
             } else if (isPlaying) {
@@ -499,6 +674,7 @@ private fun LibraryScreen(
                 isPlaying = false
             } else {
                 player?.start()
+                applyPlaybackSpeed(player, playbackSpeed)
                 isPlaying = true
             }
             return
@@ -514,6 +690,9 @@ private fun LibraryScreen(
                     playPosMs = 0L
                 }
                 start()
+            }
+            if (playbackSpeed != 1.0f) {
+                applyPlaybackSpeed(mp, playbackSpeed)
             }
             player = mp
             playingPath = item.file.absolutePath
@@ -628,6 +807,28 @@ private fun LibraryScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        val uri = RecordingRepository.exportToMediaStore(context, item)
+                                        onShowMessage(
+                                            context.getString(
+                                                if (uri != null) R.string.export_success else R.string.export_failed,
+                                            ),
+                                        )
+                                    }
+                                }) {
+                                    Icon(
+                                        Icons.Rounded.Download,
+                                        contentDescription = stringResource(R.string.export_recording),
+                                    )
+                                }
                                 IconButton(onClick = {
                                     renameTarget = item
                                     renameInput = item.displayName
@@ -655,7 +856,7 @@ private fun LibraryScreen(
                             }
 
                             if (isCurrent) {
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(4.dp))
                                 Slider(
                                     value = playPosMs.toFloat().coerceIn(0f, playDurMs.toFloat()),
                                     valueRange = 0f..playDurMs.toFloat(),
@@ -670,6 +871,34 @@ private fun LibraryScreen(
                                 ) {
                                     Text(formatDurationShort(playPosMs), style = MaterialTheme.typography.labelSmall)
                                     Text(formatDurationShort(playDurMs), style = MaterialTheme.typography.labelSmall)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(onClick = { seekBy(-10_000L) }) {
+                                        Icon(
+                                            Icons.Rounded.Replay10,
+                                            contentDescription = stringResource(R.string.rewind_10s),
+                                        )
+                                    }
+                                    AssistChip(
+                                        onClick = { cyclePlaybackSpeed() },
+                                        label = {
+                                            Text(
+                                                text = formatSpeed(playbackSpeed),
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                    )
+                                    IconButton(onClick = { seekBy(10_000L) }) {
+                                        Icon(
+                                            Icons.Rounded.Forward10,
+                                            contentDescription = stringResource(R.string.forward_10s),
+                                        )
+                                    }
                                 }
                             }
 
@@ -705,9 +934,14 @@ private fun LibraryScreen(
             confirmButton = {
                 Button(onClick = {
                     if (playingPath == target.file.absolutePath) releasePlayer()
-                    RecordingRepository.renameRecording(context, target, renameInput)
+                    val newName = renameInput
                     renameTarget = null
-                    onRefresh()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            RecordingRepository.renameRecording(context, target, newName)
+                        }
+                        onRefresh()
+                    }
                 }) { Text(stringResource(R.string.save)) }
             },
             dismissButton = {
@@ -724,9 +958,13 @@ private fun LibraryScreen(
             confirmButton = {
                 Button(onClick = {
                     if (playingPath == target.file.absolutePath) releasePlayer()
-                    RecordingRepository.deleteRecording(context, target)
                     deleteTarget = null
-                    onRefresh()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            RecordingRepository.deleteRecording(context, target)
+                        }
+                        onRefresh()
+                    }
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {
@@ -734,6 +972,10 @@ private fun LibraryScreen(
             },
         )
     }
+}
+
+private fun formatSpeed(speed: Float): String {
+    return if (speed == 1.5f) "1.5x" else "${speed.toInt()}x"
 }
 
 private fun formatChrono(ms: Long): String {

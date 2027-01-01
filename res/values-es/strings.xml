@@ -10,6 +10,12 @@
     <string name="ready_to_record">Listo para grabar</string>
     <string name="recording">Grabando…</string>
     <string name="paused">En pausa</string>
+    <string name="paused_auto">En pausa (llamada o pérdida de foco de audio)</string>
+    <string name="pause">Pausar</string>
+    <string name="resume">Reanudar</string>
+    <string name="discard">Descartar</string>
+    <string name="discard_confirm_title">¿Descartar grabación?</string>
+    <string name="discard_confirm_msg">La grabación actual se eliminará sin guardarse.</string>
     <string name="add_bookmark">Marcar</string>
     <string name="bookmarks">Marcadores</string>
     <string name="search_recordings">Buscar grabaciones…</string>
@@ -19,6 +25,12 @@
     <string name="grant_permission">Conceder permiso</string>
     <string name="rename">Renombrar</string>
     <string name="share">Compartir</string>
+    <string name="export_recording">Exportar a Music/Recordings</string>
+    <string name="export_success">Exportado a Music/Recordings</string>
+    <string name="export_failed">No se pudo exportar la grabación</string>
+    <string name="rewind_10s">Retroceder 10 segundos</string>
+    <string name="forward_10s">Avanzar 10 segundos</string>
+    <string name="playback_speed">Velocidad de reproducción</string>
     <string name="delete">Eliminar</string>
     <string name="cancel">Cancelar</string>
     <string name="save">Guardar</string>

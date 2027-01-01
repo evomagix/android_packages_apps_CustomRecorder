@@ -10,6 +10,12 @@
     <string name="ready_to_record">Ready to record</string>
     <string name="recording">Recording…</string>
     <string name="paused">Paused</string>
+    <string name="paused_auto">Paused (call or audio focus lost)</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="discard">Discard</string>
+    <string name="discard_confirm_title">Discard recording?</string>
+    <string name="discard_confirm_msg">The current recording will be deleted without saving.</string>
     <string name="add_bookmark">Mark</string>
     <string name="bookmarks">Bookmarks</string>
     <string name="search_recordings">Search recordings…</string>
@@ -19,6 +25,12 @@
     <string name="grant_permission">Grant permission</string>
     <string name="rename">Rename</string>
     <string name="share">Share</string>
+    <string name="export_recording">Export to Music/Recordings</string>
+    <string name="export_success">Exported to Music/Recordings</string>
+    <string name="export_failed">Failed to export recording</string>
+    <string name="rewind_10s">Rewind 10 seconds</string>
+    <string name="forward_10s">Forward 10 seconds</string>
+    <string name="playback_speed">Playback speed</string>
     <string name="delete">Delete</string>
     <string name="cancel">Cancel</string>
     <string name="save">Save</string>
